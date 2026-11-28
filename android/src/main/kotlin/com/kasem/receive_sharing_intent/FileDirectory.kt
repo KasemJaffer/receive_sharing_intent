@@ -8,7 +8,9 @@ import android.util.Log
 import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.FileOutputStream
-import java.util.*
+import java.io.IOException
+import java.io.InputStream
+import java.util.Date
 
 
 object FileDirectory {
@@ -37,6 +39,19 @@ object FileDirectory {
     }
 
     /**
+     * [getAbsolutePath], or null when [uri] cannot be read (no grant, file gone,
+     * provider error), so a bad share never crashes the host app.
+     */
+    fun getReadablePath(context: Context, uri: Uri): String? {
+        return try {
+            getAbsolutePath(context, uri)
+        } catch (e: Exception) {
+            Log.w("FileDirectory", "Cannot read shared uri from ${uri.authority}: ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
      * Copy a content:// item into cacheDir under its display name, or under a
      * generated IMG_/VID_/FILE_ name when the provider doesn't expose one.
      *
@@ -45,66 +60,99 @@ object FileDirectory {
      * @return The copy's path, or null when the provider fails to open the item.
      */
     private fun copyToCacheDir(context: Context, uri: Uri): String? {
+        val targetFile = displayNameFile(context, uri) ?: generatedNameFile(context, uri)
+
+        val stream = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (e: Exception) {
+            Log.w("FileDirectory", "openInputStream failed: uri=$uri $e")
+            null
+        }
+        if (stream == null) {
+            // Without this the path of a file that was never written went out.
+            Log.w("FileDirectory", "copy uri failed: uri=$uri provider returned no stream")
+            return null
+        }
+        return copyOrCleanUp(stream, targetFile)
+    }
+
+    /**
+     * Resolve the provider's display name to a file directly inside cacheDir.
+     * Some providers (e.g. Google Photos' content provider) do not expose the
+     * column; the caller falls back to a generated name in that case.
+     */
+    private fun displayNameFile(context: Context, uri: Uri): File? {
         var cursor: Cursor? = null
-        val column = OpenableColumns.DISPLAY_NAME
-        val projection = arrayOf(column)
-        var targetFile: File? = null
-        // Some providers (e.g. Google Photos'
-        // com.google.android.apps.photos.contentprovider) do not expose the
-        // "_display_name" column. getColumnIndexOrThrow would throw here and the
-        // exception propagates out of handleIntent, leaving initialMedia == null
-        // (shared file silently lost). Use getColumnIndex with a guard and wrap
-        // the query so we fall through to the generated-name fallback below.
-        try {
-            cursor = context.contentResolver.query(uri, projection, null, null, null)
+        return try {
+            cursor = context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )
             if (cursor != null && cursor.moveToFirst()) {
-                val columnIndex = cursor.getColumnIndex(column)
+                val columnIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (columnIndex >= 0) {
                     val fileName = cursor.getString(columnIndex)
-                    if (!fileName.isNullOrEmpty()) {
-                        Log.i("FileDirectory", "File name: $fileName")
-                        targetFile = File(context.cacheDir, fileName)
+                    SharedCacheFile.fromDisplayName(context.cacheDir, fileName)?.also {
+                        Log.i("FileDirectory", "File name: ${it.name}")
                     }
+                } else {
+                    null
                 }
+            } else {
+                null
             }
         } catch (e: Exception) {
-            Log.w("FileDirectory", "query _display_name failed: uri=$uri $e")
+            Log.w("FileDirectory", "query display name failed: uri=$uri $e")
+            null
         } finally {
             cursor?.close()
         }
+    }
 
-        if (targetFile == null) {
-            val mimeType = context.contentResolver.getType(uri)
-            val prefix = with(mimeType ?: "") {
-                when {
-                    startsWith("image") -> "IMG"
-                    startsWith("video") -> "VID"
-                    else -> "FILE"
-                }
-            }
-            val type = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
-            targetFile = File(context.cacheDir, "${prefix}_${Date().time}.$type")
+    private fun generatedNameFile(context: Context, uri: Uri): File {
+        val mimeType = context.contentResolver.getType(uri)
+        val prefix = when {
+            mimeType?.startsWith("image") == true -> "IMG"
+            mimeType?.startsWith("video") == true -> "VID"
+            else -> "FILE"
         }
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+        val suffix = if (extension.isNullOrBlank()) "" else ".$extension"
+        return File(context.cacheDir, "${prefix}_${Date().time}$suffix")
+    }
 
-        // Copying may throw for cloud-backed / not-yet-downloaded items. Guard it
-        // so one failed item does not abort the whole intent (other shared files
-        // can still be delivered).
+    /**
+     * Copy through a temporary .part file so a failed copy never leaves a
+     * truncated file behind or overwrites a valid cache entry.
+     */
+    private fun copyOrCleanUp(input: InputStream, targetFile: File): String? {
         return try {
-            val stream = context.contentResolver.openInputStream(uri)
-            if (stream == null) {
-                // Without this the path of a file that was never written went out.
-                Log.w("FileDirectory", "copy uri failed: uri=$uri provider returned no stream")
-                null
-            } else {
-                stream.use { input ->
-                    FileOutputStream(targetFile).use { fileOut ->
-                        input.copyTo(fileOut)
+            input.use { stream ->
+                val partFile = File.createTempFile("share_", ".part", targetFile.parentFile)
+                try {
+                    FileOutputStream(partFile).use { fileOut ->
+                        stream.copyTo(fileOut)
                     }
+                    if (!partFile.renameTo(targetFile)) {
+                        // renameTo does not replace an existing file on every platform.
+                        if (targetFile.exists() && targetFile.delete()) {
+                            if (!partFile.renameTo(targetFile)) {
+                                throw IOException("Cannot move shared file to $targetFile")
+                            }
+                        } else {
+                            throw IOException("Cannot move shared file to $targetFile")
+                        }
+                    }
+                } finally {
+                    partFile.delete()
                 }
-                targetFile.path
             }
+            targetFile.path
         } catch (e: Exception) {
-            Log.w("FileDirectory", "copy uri failed: uri=$uri $e")
+            Log.w("FileDirectory", "copy uri failed: $e")
             null
         }
     }
