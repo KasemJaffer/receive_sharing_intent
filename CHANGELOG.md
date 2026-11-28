@@ -17,6 +17,7 @@
 * **Dart**: New `SharedMediaType` values and `isFile` field on `SharedMediaFile`.
 * **Docs**: README troubleshooting and intent-filter additions.
 * **Android**: Keep `compileSdk` at 36 so apps still compiled against Android 36 can depend on this plugin.
+* **Android**: Stop adding `src/main/kotlin` to the Java source set so AGP built-in Kotlin compiles `ReceiveSharingIntentPlugin`.
 
 ## 1.9.0
 
