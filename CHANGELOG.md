@@ -1,3 +1,22 @@
+## Unreleased
+
+### Consolidated fixes from open pull requests
+
+* **Android**: Copy every `content://` item into the cache directory instead of resolving it to a path (fixes EACCES/"Multiple items" under scoped storage).
+* **Android**: Preserve both text and files in a single share (`ACTION_SEND`/`ACTION_SEND_MULTIPLE`).
+* **Android**: Report unreadable URIs instead of silently dropping them (`unreadable` media type).
+* **Android**: Support `mailto:` shares (`mailto` media type).
+* **Android**: Classify PDF, vCard, calendar/vCalendar attachments (`pdf`, `contact`, `calendar`, `calendarText`, `vcalendar`).
+* **Android**: Treat text/plain attachments that are files as `file`, not `text`.
+* **Android**: Don't abort a share when video metadata can't be read.
+* **Android**: `isFile` flag on `SharedMediaFile`.
+* **Android security**: Confine shared file cache writes to `cacheDir` (CWE-22); use UUID-suffixed filenames to avoid collisions.
+* **iOS**: Don't claim the scene connection for non-share URLs (fixes cold-start deep links).
+* **iOS**: Support PDF, vCard, calendar/vCalendar attachments; UUID-suffixed cache filenames; `.file` before `.text`.
+* **iOS**: Guard `addApplicationDelegate` against share-extension targets.
+* **Dart**: New `SharedMediaType` values and `isFile` field on `SharedMediaFile`.
+* **Docs**: README troubleshooting and intent-filter additions.
+
 ## 1.9.0
 
 ### Breaking changes

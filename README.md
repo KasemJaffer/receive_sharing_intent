@@ -100,6 +100,24 @@ Add the following filters to your [android/app/src/main/AndroidManifest.xml](./e
                 <data android:mimeType="video/*" />
             </intent-filter>
 
+            <!--TODO: Add this filter, if you want to support sharing only certain file types, e.g. doc, pdf, png and mp4-->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="video/mp4" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="video/mp4" />
+            </intent-filter>
+
             <!--TODO: Add this filter, if you want to support sharing any type of files-->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -184,16 +202,16 @@ Make sure the deployment target for Runner.app and the share extension is the sa
 <key>AppGroupId</key>
 <string>$(CUSTOM_GROUP_ID)</string>
 <key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>ShareMedia-$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-			</array>
-		</dict>
-	</array>
+<array>
+	<dict>
+		<key>CFBundleTypeRole</key>
+		<string>Editor</string>
+		<key>CFBundleURLSchemes</key>
+		<array>
+			<string>ShareMedia-$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+		</array>
+	</dict>
+</array>
 
 <key>NSPhotoLibraryUsageDescription</key>
 <string>To upload photos, please allow permission to access your photo library.</string>
@@ -386,6 +404,10 @@ class SceneDelegate: FlutterSceneDelegate {
 
 * Error: Invalid Bundle. The bundle at 'Runner.app/Plugins/Sharing Extension.appex' contains disallowed file 'Frameworks'
     * Fix: https://stackoverflow.com/a/25789145/2061365
+
+* Error: PBXFileSystemSynchronizedRootGroup Error when running `pod install` in `ios/`
+* Error: No such module 'receive_sharing_intent' despite moving `Embed Foundation Extension` to the top of `Thin Binary`.
+    * Fix: Right click on the share extension folder and select Convert to Group.
 
 
 

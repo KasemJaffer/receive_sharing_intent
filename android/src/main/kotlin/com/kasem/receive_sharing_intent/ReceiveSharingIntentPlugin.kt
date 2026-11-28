@@ -83,24 +83,24 @@ class ReceiveSharingIntentPlugin : FlutterPlugin, ActivityAware, MethodCallHandl
 
     private fun handleIntent(intent: Intent, initial: Boolean) {
         when {
-            // Sharing or opening media (image, video, text, file)
-            intent.type != null && (
-                    intent.action == Intent.ACTION_VIEW
-                            || intent.action == Intent.ACTION_SEND
-                            || intent.action == Intent.ACTION_SEND_MULTIPLE) -> {
-
+            // Sharing or opening media (image, video, text, file, URL)
+            intent.action == Intent.ACTION_VIEW
+                    || intent.action == Intent.ACTION_SEND
+                    || intent.action == Intent.ACTION_SEND_MULTIPLE -> {
                 val value = getMediaUris(intent)
                 if (initial) initialMedia = value
                 latestMedia = value
                 eventSinkMedia?.success(latestMedia?.toString())
             }
 
-            // Opening URL
-            intent.action == Intent.ACTION_VIEW -> {
+            // Opening an email contact (mailto:)
+            intent.action == Intent.ACTION_SENDTO
+                    && intent.scheme?.startsWith("mailto") == true -> {
                 val value = JSONArray(
                         listOf(JSONObject()
-                                .put("path", intent.dataString)
-                                .put("type", MediaType.URL.value))
+                                .put("path", intent.data?.schemeSpecificPart)
+                                .put("type", MediaType.MAILTO.value)
+                                .put("isFile", false))
                 )
                 if (initial) initialMedia = value
                 latestMedia = value
@@ -112,90 +112,161 @@ class ReceiveSharingIntentPlugin : FlutterPlugin, ActivityAware, MethodCallHandl
     private fun getMediaUris(intent: Intent?): JSONArray? {
         if (intent == null) return null
 
-        return when (intent.action) {
+        val objects = when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val uri = intent.data
-                toJsonObject(uri, null, intent.type)?.let { JSONArray(listOf(it)) }
+                if (uri != null && (uri.scheme == "content" || uri.scheme == "file")) {
+                    toJsonObjects(uri, null, intent.type)
+                } else {
+                    listOfNotNull(urlJsonObject(intent.dataString))
+                }
             }
 
             Intent.ACTION_SEND -> {
                 val uri = intent.parcelable<Uri>(Intent.EXTRA_STREAM)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-                toJsonObject(uri, text, intent.type)?.let { JSONArray(listOf(it)) }
+                toJsonObjects(uri, text, intent.type)
             }
 
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = intent.parcelableArrayList<Uri>(Intent.EXTRA_STREAM)
                 val mimeTypes = intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
 
-                uris?.mapIndexedNotNull { index, uri ->
-                    toJsonObject(uri, null, mimeTypes?.getOrNull(index))
-                }?.let { JSONArray(it) }
+                if (uris.isNullOrEmpty()) {
+                    toJsonObjects(null, text, intent.type)
+                } else {
+                    val result = mutableListOf<JSONObject>()
+                    uris.forEachIndexed { index, uri ->
+                        result += toJsonObjects(uri, null, mimeTypes?.getOrNull(index) ?: intent.type)
+                    }
+                    if (!text.isNullOrEmpty()) {
+                        result += textJsonObject(text, "text/plain")
+                    }
+                    result
+                }
             }
 
-            else -> null
+            else -> emptyList()
         }
+
+        return if (objects.isEmpty()) null else JSONArray(objects)
     }
 
-    // content can only be uri or string
-    private fun toJsonObject(uri: Uri?, text: String?, mimeType: String?): JSONObject? {
-        // Resolving the path may throw for some providers (e.g. Google Photos).
-        // Previously the exception propagated out of handleIntent and the whole
-        // share was lost (initialMedia == null).
-        val path = try {
-            uri?.let { FileDirectory.getAbsolutePath(applicationContext, it) }
-        } catch (e: Exception) {
-            Log.w("ReceiveSharingIntent", "getAbsolutePath failed: $e")
-            null
+    // A share can contain a file and text at the same time (for example a link
+    // preview). Keep both instead of dropping the text when a file is present.
+    private fun toJsonObjects(uri: Uri?, text: String?, mimeType: String?): List<JSONObject> {
+        val result = mutableListOf<JSONObject>()
+
+        if (uri != null) {
+            val path = FileDirectory.getReadablePath(applicationContext, uri)
+            if (path != null) {
+                result += fileJsonObject(path, mimeType)
+            } else {
+                // Do not silently drop an item the app could not read. The Dart
+                // side receives the original uri with type "unreadable".
+                result += JSONObject()
+                        .put("path", uri.toString())
+                        .put("type", MediaType.UNREADABLE.value)
+                        .put("mimeType", mimeType)
+                        .put("isFile", false)
+            }
         }
-        val mType = mimeType ?: path?.let { URLConnection.guessContentTypeFromName(path) }
-        val type = MediaType.fromMimeType(mType)
-        // Thumbnail/duration are optional. MediaMetadataRetriever.setDataSource can
-        // throw (e.g. "setDataSource failed: status = 0xFFFFFFEA") for videos it
-        // cannot read; that must not abort the share. Fall back to a null thumbnail.
-        val (thumbnail, duration) = try {
-            path?.let { getThumbnailAndDuration(path, type) } ?: Pair(null, null)
-        } catch (e: Exception) {
-            Log.w("ReceiveSharingIntent", "getThumbnailAndDuration failed: $e")
-            Pair<String?, Long?>(null, null)
+
+        if (!text.isNullOrEmpty()) {
+            // When a file is present, the text is a separate text item, not the
+            // file's mime type (some apps send text/plain for a .txt file).
+            result += textJsonObject(text, if (uri != null) "text/plain" else mimeType)
         }
-        // Drop the item only when there is neither a usable path nor text, instead
-        // of emitting an entry with an empty path.
-        if (path == null && text == null) return null
+
+        return result
+    }
+
+    private fun fileJsonObject(path: String, mimeType: String?): JSONObject {
+        val resolvedMimeType = mimeType ?: URLConnection.guessContentTypeFromName(path)
+        val type = MediaType.fromMimeType(resolvedMimeType, isFile = true)
+        val (thumbnail, duration) = getThumbnailAndDuration(path, type)
         return JSONObject()
-                .put("path", path ?: text)
+                .put("path", path)
                 .put("type", type.value)
-                .put("mimeType", mType)
+                .put("mimeType", resolvedMimeType)
                 .put("thumbnail", thumbnail)
                 .put("duration", duration)
+                .put("isFile", true)
     }
 
-    // Get video thumbnail and duration.
+    private fun textJsonObject(text: String, mimeType: String?): JSONObject {
+        return JSONObject()
+                .put("path", text)
+                .put("type", MediaType.TEXT.value)
+                .put("mimeType", mimeType ?: "text/plain")
+                .put("isFile", false)
+    }
+
+    private fun urlJsonObject(url: String?): JSONObject? {
+        if (url.isNullOrEmpty()) return null
+        return JSONObject()
+                .put("path", url)
+                .put("type", MediaType.URL.value)
+                .put("isFile", false)
+    }
+
+    // Get video thumbnail and duration. A video that cannot be decoded is
+    // shared without them instead of aborting the whole share.
     private fun getThumbnailAndDuration(path: String, type: MediaType): Pair<String?, Long?> {
-        if (type != MediaType.VIDEO) return Pair(null, null) // get thumbnail and duration for video only
+        if (type != MediaType.VIDEO) return Pair(null, null)
         val retriever = MediaMetadataRetriever()
-        retriever.setDataSource(path)
-        val duration = retriever.extractMetadata(METADATA_KEY_DURATION)?.toLongOrNull()
-        val bitmap = retriever.getScaledFrameAtTime(-1, OPTION_CLOSEST_SYNC, 360, 360)
-        retriever.release()
-        if (bitmap == null) return Pair(null, null)
-        val targetFile = File(applicationContext.cacheDir, "${File(path).name}.png")
-        FileOutputStream(targetFile).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        return try {
+            retriever.setDataSource(path)
+            val duration = retriever.extractMetadata(METADATA_KEY_DURATION)?.toLongOrNull()
+            val bitmap = retriever.getScaledFrameAtTime(-1, OPTION_CLOSEST_SYNC, 360, 360)
+            if (bitmap == null) {
+                Pair(null, duration)
+            } else {
+                val targetFile = File(applicationContext.cacheDir, "${File(path).name}.png")
+                FileOutputStream(targetFile).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                bitmap.recycle()
+                Pair(targetFile.path, duration)
+            }
+        } catch (e: Exception) {
+            Log.w("ReceiveSharingIntent", "Cannot read video metadata: ${e.javaClass.simpleName}")
+            Pair(null, null)
+        } finally {
+            retriever.release()
         }
-        bitmap.recycle()
-        return Pair(targetFile.path, duration)
     }
 
     enum class MediaType(val value: String) {
-        IMAGE("image"), VIDEO("video"), TEXT("text"), FILE("file"), URL("url");
+        IMAGE("image"),
+        VIDEO("video"),
+        TEXT("text"),
+        FILE("file"),
+        URL("url"),
+        PDF("pdf"),
+        CONTACT("contact"),
+        CALENDAR("calendar"),
+        CALENDAR_TEXT("calendarText"),
+        VCALENDAR("vcalendar"),
+        MAILTO("mailto"),
+
+        /** A shared uri the app could not read; `path` holds the original uri. */
+        UNREADABLE("unreadable");
 
         companion object {
-            fun fromMimeType(mimeType: String?): MediaType {
+            fun fromMimeType(mimeType: String?, isFile: Boolean = false): MediaType {
+                val m = mimeType?.lowercase()
                 return when {
-                    mimeType?.startsWith("image") == true -> IMAGE
-                    mimeType?.startsWith("video") == true -> VIDEO
-                    mimeType?.startsWith("text") == true -> TEXT
+                    m == "application/pdf" || m == "com.adobe.pdf" -> PDF
+                    m == "text/x-vcard" || m == "text/vcard" || m == "public.vcard" -> CONTACT
+                    m == "text/calendar" -> CALENDAR_TEXT
+                    m == "text/x-vcalendar" -> VCALENDAR
+                    m == "public.ics" -> CALENDAR
+                    m?.startsWith("image") == true -> IMAGE
+                    m?.startsWith("video") == true -> VIDEO
+                    // A file whose mime type is text/plain is still a file.
+                    !isFile && m?.startsWith("text") == true -> TEXT
                     else -> FILE
                 }
             }
