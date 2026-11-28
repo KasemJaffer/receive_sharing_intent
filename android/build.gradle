@@ -1,24 +1,20 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+group = 'com.kasem.receive_sharing_intent'
+version = '1.9.0'
 
 buildscript {
-    ext.kotlin_version = '2.4.20'
+    ext.kotlin_version = '2.2.0'
     repositories {
         google()
         mavenCentral()
     }
 
     dependencies {
-        classpath 'com.android.tools.build:gradle:9.2.1'
+        classpath 'com.android.tools.build:gradle:8.13.1'
+        // Kept so kotlin.compilerOptions can reference JvmTarget. The plugin
+        // must not apply kotlin-android; AGP built-in Kotlin compiles sources.
         classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
     }
 }
-
-plugins {
-    id "com.android.library"
-}
-
-group 'com.kasem.receive_sharing_intent'
-version '1.9.0'
 
 rootProject.allprojects {
     repositories {
@@ -27,10 +23,17 @@ rootProject.allprojects {
     }
 }
 
-android {
-    if (project.android.hasProperty("namespace")) {
-        namespace 'com.kasem.receive_sharing_intent'
+apply plugin: 'com.android.library'
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
+}
+
+android {
+    namespace = 'com.kasem.receive_sharing_intent'
+    compileSdk = flutter.compileSdkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -38,18 +41,12 @@ android {
     }
 
     defaultConfig {
-        compileSdk 36
         minSdkVersion 21
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
+
     lintOptions {
         disable 'InvalidPackage'
-    }
-}
-
-kotlin {
-    compilerOptions {
-        jvmTarget = JvmTarget.JVM_17
     }
 }
 
