@@ -83,6 +83,39 @@ void main() {
     streamController.close();
   });
 
+  test('shared media file round-trips new types and isFile', () {
+    final file = SharedMediaFile(
+      path: '/tmp/x.vcf',
+      type: SharedMediaType.contact,
+      mimeType: 'text/vcard',
+      isFile: true,
+      duration: 12,
+      thumbnail: '/tmp/t.png',
+      message: 'hi',
+    );
+    final roundTrip = SharedMediaFile.fromMap(file.toMap());
+    expect(roundTrip.path, file.path);
+    expect(roundTrip.type, file.type);
+    expect(roundTrip.mimeType, file.mimeType);
+    expect(roundTrip.isFile, file.isFile);
+    expect(roundTrip.duration, file.duration);
+    expect(roundTrip.thumbnail, file.thumbnail);
+    expect(roundTrip.message, file.message);
+
+    // fromValue resolves every new type.
+    for (final value in [
+      'pdf',
+      'contact',
+      'calendar',
+      'calendarText',
+      'vcalendar',
+      'mailto',
+      'unreadable',
+    ]) {
+      expect(SharedMediaType.fromValue(value).value, value);
+    }
+  });
+
   test('reset', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(methodChannel, (methodCall) async {

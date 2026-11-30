@@ -29,7 +29,11 @@ public class ReceiveSharingIntentPlugin: NSObject, FlutterPlugin, FlutterStreamH
         chargingChannelMedia.setStreamHandler(instance)
         
         // Register for UIApplicationDelegate events (apps not yet migrated to UIScene).
-        registrar.addApplicationDelegate(instance)
+        // Share extensions have no UIApplicationDelegate; calling this from an
+        // .appex target can crash or interfere with the host app.
+        if Bundle.main.bundleURL.pathExtension != "appex" {
+            registrar.addApplicationDelegate(instance)
+        }
         // Register for UISceneDelegate events (required by upcoming iOS versions).
         // https://docs.flutter.dev/release/breaking-changes/uiscenedelegate#migrate-a-flutter-plugin
         registrar.addSceneDelegate(instance)
@@ -124,6 +128,8 @@ public class ReceiveSharingIntentPlugin: NSObject, FlutterPlugin, FlutterStreamH
     // Equivalent of `application(_:didFinishLaunchingWithOptions:)`.
     // After migrating to UIScene the launch options are nil, so the URL/activity the
     // app was launched with is delivered here through `connectionOptions` instead.
+    // Returning true tells Flutter the connection was handled, and Flutter then skips
+    // deep linking for it, so only return true when this plugin handled a share URL.
     public func scene(
         _ scene: UIScene,
         willConnectTo session: UISceneSession,
@@ -133,7 +139,7 @@ public class ReceiveSharingIntentPlugin: NSObject, FlutterPlugin, FlutterStreamH
             if (hasMatchingSchemePrefix(url: url)) {
                 return handleUrl(url: url, setInitialData: true)
             }
-            return true
+            return false
         }
         // Handle universal links the app was launched with.
         for userActivity in connectionOptions?.userActivities ?? [] {
@@ -141,7 +147,7 @@ public class ReceiveSharingIntentPlugin: NSObject, FlutterPlugin, FlutterStreamH
                 return handleUrl(url: url, setInitialData: true)
             }
         }
-        return true
+        return false
     }
 
     // Equivalent of `application(_:open:options:)` (warm start).
@@ -169,7 +175,7 @@ public class ReceiveSharingIntentPlugin: NSObject, FlutterPlugin, FlutterStreamH
         if let json = userDefaults?.object(forKey: kUserDefaultsKey) as? Data {
             let sharedArray = decode(data: json)
             let sharedMediaFiles: [SharedMediaFile] = sharedArray.compactMap {
-                guard let path = $0.type == .text || $0.type == .url ? $0.path
+                guard let path = $0.type.storesLiteral ? $0.path
                         : getAbsolutePath(for: $0.path) else {
                     return nil
                 }
@@ -180,7 +186,8 @@ public class ReceiveSharingIntentPlugin: NSObject, FlutterPlugin, FlutterStreamH
                     thumbnail: getAbsolutePath(for: $0.thumbnail),
                     duration: $0.duration,
                     message: message,
-                    type: $0.type
+                    type: $0.type,
+                    isFile: $0.isFile
                 )
             }
             latestMedia = sharedMediaFiles
@@ -261,62 +268,110 @@ public class SharedMediaFile: Codable {
     var duration: Double? // video duration in milliseconds
     var message: String? // post message
     var type: SharedMediaType
-    
-    
+    /// Whether `path` points at a file copied into the app group. Text, URLs,
+    /// mailto addresses and unreadable items are not files.
+    var isFile: Bool?
+
     public init(
         path: String,
         mimeType: String? = nil,
         thumbnail: String? = nil,
         duration: Double? = nil,
-        message: String?=nil,
-        type: SharedMediaType) {
+        message: String? = nil,
+        type: SharedMediaType,
+        isFile: Bool? = nil) {
             self.path = path
             self.mimeType = mimeType
             self.thumbnail = thumbnail
             self.duration = duration
             self.message = message
             self.type = type
+            self.isFile = isFile
         }
 }
 
 public enum SharedMediaType: String, Codable, CaseIterable {
+    // Specific attachment types must be checked before the generic text/file
+    // types: a vCard or PDF also conforms to public.text/public.file-url.
+    case pdf
+    case contact
+    case calendar
+    case calendarText
+    case vcalendar
     case image
     case video
     case text
-//     case audio
     case file
     case url
+    case mailto
+    case unreadable
+
+    /// Types a share extension can actually receive as an attachment. `mailto`
+    /// and `unreadable` are produced on Android only and have no matching UTI.
+    public static var shareableTypes: [SharedMediaType] {
+        return allCases.filter { $0 != .mailto && $0 != .unreadable }
+    }
+
+    /// True when `path` holds the shared value itself instead of a file path.
+    public var storesLiteral: Bool {
+        switch self {
+        case .text, .url, .mailto, .unreadable:
+            return true
+        default:
+            return false
+        }
+    }
 
     public var toUTTypeIdentifier: String {
         if #available(iOS 14.0, *) {
             switch self {
+            case .pdf:
+                return UTType.pdf.identifier
+            case .contact:
+                return UTType.vCard.identifier
+            case .calendar:
+                return UTType.calendarEvent.identifier
+            case .calendarText:
+                return "text.calendar"
+            case .vcalendar:
+                return "text/x-vcalendar"
             case .image:
                 return UTType.image.identifier
             case .video:
                 return UTType.movie.identifier
             case .text:
                 return UTType.text.identifier
-    //         case .audio:
-    //             return UTType.audio.identifier
             case .file:
                 return UTType.fileURL.identifier
             case .url:
                 return UTType.url.identifier
+            case .mailto, .unreadable:
+                return UTType.data.identifier
             }
         }
         switch self {
+        case .pdf:
+            return "com.adobe.pdf"
+        case .contact:
+            return "public.vcard"
+        case .calendar:
+            return "com.apple.ical.ics"
+        case .calendarText:
+            return "text.calendar"
+        case .vcalendar:
+            return "text/x-vcalendar"
         case .image:
             return "public.image"
         case .video:
             return "public.movie"
         case .text:
             return "public.text"
-//         case .audio:
-//             return "public.audio"
         case .file:
             return "public.file-url"
         case .url:
             return "public.url"
+        case .mailto, .unreadable:
+            return "public.data"
         }
     }
 }

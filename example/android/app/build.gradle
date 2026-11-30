@@ -28,15 +28,11 @@ if (flutterVersionName == null) {
 
 android {
     namespace "com.kasem.receive_sharing_intent_example"
-    compileSdkVersion 37
+    compileSdk = flutter.compileSdkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    sourceSets {
-        main.java.srcDirs += 'src/main/kotlin'
     }
 
     lintOptions {
@@ -47,7 +43,7 @@ android {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId "com.kasem.receive_sharing_intent_example"
         minSdkVersion flutter.minSdkVersion
-        targetSdkVersion 37
+        targetSdk = flutter.targetSdkVersion
         versionCode flutterVersionCode.toInteger()
         versionName flutterVersionName
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
@@ -64,12 +60,6 @@ android {
 
 flutter {
     source '../..'
-}
-
-kotlin {
-    compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
-    }
 }
 
 dependencies {}

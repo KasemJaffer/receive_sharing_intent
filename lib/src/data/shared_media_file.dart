@@ -21,6 +21,10 @@ class SharedMediaFile {
   /// Post message iOS ONLY
   final String? message;
 
+  /// Whether `path` points at a file copied into the app's cache. Text, URLs,
+  /// mailto addresses and unreadable items are not files.
+  final bool? isFile;
+
   SharedMediaFile({
     required this.path,
     required this.type,
@@ -28,6 +32,7 @@ class SharedMediaFile {
     this.duration,
     this.mimeType,
     this.message,
+    this.isFile,
   });
 
   SharedMediaFile.fromMap(Map<String, dynamic> json)
@@ -36,16 +41,18 @@ class SharedMediaFile {
         duration = json['duration'],
         type = SharedMediaType.fromValue(json['type']),
         mimeType = json['mimeType'],
-        message = json['message'];
+        message = json['message'],
+        isFile = json['isFile'];
 
   Map<String, dynamic> toMap() {
     return {
       'path': path,
+      'type': type.value,
       'thumbnail': thumbnail,
       'duration': duration,
-      'type': type.value,
       'mimeType': mimeType,
       'message': message,
+      'isFile': isFile,
     };
   }
 }
@@ -55,7 +62,14 @@ enum SharedMediaType {
   video('video'),
   text('text'),
   file('file'),
-  url('url');
+  url('url'),
+  pdf('pdf'),
+  contact('contact'),
+  calendar('calendar'),
+  calendarText('calendarText'),
+  vcalendar('vcalendar'),
+  mailto('mailto'),
+  unreadable('unreadable');
 
   final String value;
 

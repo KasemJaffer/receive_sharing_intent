@@ -109,7 +109,7 @@ open class RSIShareViewController: UIViewController, RSIComposeViewDelegate {
         if let content = extensionContext!.inputItems[0] as? NSExtensionItem {
             if let contents = content.attachments {
                 for (index, attachment) in (contents).enumerated() {
-                    for type in SharedMediaType.allCases {
+                    for type in SharedMediaType.shareableTypes {
                         if attachment.hasItemConformingToTypeIdentifier(type.toUTTypeIdentifier) {
                             attachment.loadItem(forTypeIdentifier: type.toUTTypeIdentifier) { [weak self] data, error in
                                 guard let this = self, error == nil else {
@@ -120,16 +120,44 @@ open class RSIShareViewController: UIViewController, RSIComposeViewDelegate {
                                 case .text:
                                     if let text = data as? String {
                                         this.handleMedia(forLiteral: text,
-                                                         type: type,
+                                                         type: .text,
                                                          index: index,
                                                          content: content)
+                                    } else if let url = data as? URL {
+                                        this.handleMedia(forFile: url,
+                                                          type: .file,
+                                                          index: index,
+                                                          content: content)
                                     }
                                 case .url:
                                     if let url = data as? URL {
                                         this.handleMedia(forLiteral: url.absoluteString,
-                                                         type: type,
-                                                         index: index,
-                                                         content: content)
+                                                          type: .url,
+                                                          index: index,
+                                                          content: content)
+                                    } else if let text = data as? String {
+                                        this.handleMedia(forLiteral: text,
+                                                          type: .url,
+                                                          index: index,
+                                                          content: content)
+                                    }
+                                case .contact, .calendar, .calendarText, .vcalendar, .pdf:
+                                    if let url = data as? URL {
+                                        this.handleMedia(forFile: url,
+                                                          type: type,
+                                                          index: index,
+                                                          content: content)
+                                    } else if let data = data as? Data {
+                                        this.handleMedia(forData: data,
+                                                          type: type,
+                                                          suggestedName: attachment.suggestedName,
+                                                          index: index,
+                                                          content: content)
+                                    } else if let image = data as? UIImage {
+                                        this.handleMedia(forUIImage: image,
+                                                          type: type,
+                                                          index: index,
+                                                          content: content)
                                     }
                                 default:
                                     if let url = data as? URL {
@@ -187,22 +215,24 @@ open class RSIShareViewController: UIViewController, RSIComposeViewDelegate {
         sharedMedia.append(SharedMediaFile(
             path: item,
             mimeType: type == .text ? "text/plain": nil,
-            type: type
+            type: type,
+            isFile: false
         ))
         completeAttachment(index: index, content: content)
     }
 
     private func handleMedia(forUIImage image: UIImage, type: SharedMediaType, index: Int, content: NSExtensionItem){
-        let tempPath = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId)!.appendingPathComponent("TempImage.png")
+        let tempPath = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId)!.appendingPathComponent(UUID().uuidString + ".png")
         if self.writeTempFile(image, to: tempPath) {
             let newPathDecoded = tempPath.absoluteString.removingPercentEncoding!
             sharedMedia.append(SharedMediaFile(
                 path: newPathDecoded,
-                mimeType: type == .image ? "image/png": nil,
-                type: type
+                mimeType: "image/png",
+                type: type == .image ? .image : type,
+                isFile: true
             ))
+            if pendingPreviewImage == nil { pendingPreviewImage = image }
         }
-        if pendingPreviewImage == nil { pendingPreviewImage = image }
         completeAttachment(index: index, content: content)
     }
     
@@ -214,26 +244,28 @@ open class RSIShareViewController: UIViewController, RSIComposeViewDelegate {
             // The path should be decoded because Flutter is not expecting url encoded file names
             let newPathDecoded = newPath.absoluteString.removingPercentEncoding!;
             if type == .video {
-                // Get video thumbnail and duration
-                if let videoInfo = getVideoInfo(from: url) {
-                    let thumbnailPathDecoded = videoInfo.thumbnail?.removingPercentEncoding;
-                    sharedMedia.append(SharedMediaFile(
-                        path: newPathDecoded,
-                        mimeType: url.mimeType(),
-                        thumbnail: thumbnailPathDecoded,
-                        duration: videoInfo.duration,
-                        type: type
-                    ))
-                    if pendingPreviewImage == nil, let thumb = videoInfo.thumbnail,
-                       let thumbURL = URL(string: thumb) {
-                        pendingPreviewImage = UIImage(contentsOfFile: thumbURL.path)
-                    }
+                // Get video thumbnail and duration. A video that cannot be decoded
+                // is still shared, just without a thumbnail/duration.
+                let videoInfo = getVideoInfo(from: url)
+                let thumbnailPathDecoded = videoInfo?.thumbnail?.removingPercentEncoding
+                sharedMedia.append(SharedMediaFile(
+                    path: newPathDecoded,
+                    mimeType: url.mimeType(),
+                    thumbnail: thumbnailPathDecoded,
+                    duration: videoInfo?.duration,
+                    type: type,
+                    isFile: true
+                ))
+                if pendingPreviewImage == nil, let thumb = videoInfo?.thumbnail,
+                   let thumbURL = URL(string: thumb) {
+                    pendingPreviewImage = UIImage(contentsOfFile: thumbURL.path)
                 }
             } else {
                 sharedMedia.append(SharedMediaFile(
                     path: newPathDecoded,
                     mimeType: url.mimeType(),
-                    type: type
+                    type: type,
+                    isFile: true
                 ))
                 if type == .image, pendingPreviewImage == nil {
                     pendingPreviewImage = UIImage(contentsOfFile: newPath.path)
@@ -359,21 +391,61 @@ open class RSIShareViewController: UIViewController, RSIComposeViewDelegate {
         extensionContext!.completeRequest(returningItems: [], completionHandler: nil)
     }
     
-    private func getFileName(from url: URL, type: SharedMediaType) -> String {
-        var name = url.lastPathComponent
-        if name.isEmpty {
-            switch type {
-            case .image:
-                name = UUID().uuidString + ".png"
-            case .video:
-                name = UUID().uuidString + ".mp4"
-            case .text:
-                name = UUID().uuidString + ".txt"
-            default:
-                name = UUID().uuidString
-            }
+    private func handleMedia(forData data: Data, type: SharedMediaType, suggestedName: String?, index: Int, content: NSExtensionItem) {
+        let fileName = getFileName(for: type, suggestedName: suggestedName)
+        let newPath = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId)!.appendingPathComponent(fileName)
+        if writeTempFileData(data, to: newPath) {
+            let newPathDecoded = newPath.absoluteString.removingPercentEncoding!
+            sharedMedia.append(SharedMediaFile(
+                path: newPathDecoded,
+                mimeType: mimeType(for: type),
+                type: type,
+                isFile: true
+            ))
         }
-        return name
+        completeAttachment(index: index, content: content)
+    }
+
+    private func getFileName(from url: URL, type: SharedMediaType) -> String {
+        let originalName = url.lastPathComponent
+        let ext = url.pathExtension.isEmpty ? defaultExtension(for: type) : url.pathExtension
+        if originalName.isEmpty {
+            return UUID().uuidString + (ext.isEmpty ? "" : ".\(ext)")
+        }
+        let baseName = (originalName as NSString).deletingPathExtension
+        let safeBase = baseName.isEmpty ? UUID().uuidString : baseName
+        return ext.isEmpty
+            ? "\\(safeBase)-\\(UUID().uuidString)"
+            : "\\(safeBase)-\\(UUID().uuidString).\\(ext)"
+    }
+
+    private func getFileName(for type: SharedMediaType, suggestedName: String?) -> String {
+        let suggestedExt = suggestedName.flatMap { ($0 as NSString).pathExtension }
+        let ext = (suggestedExt?.isEmpty == false) ? suggestedExt! : defaultExtension(for: type)
+        return UUID().uuidString + (ext.isEmpty ? "" : ".\\(ext)")
+    }
+
+    private func defaultExtension(for type: SharedMediaType) -> String {
+        switch type {
+        case .image: return "png"
+        case .video: return "mp4"
+        case .pdf: return "pdf"
+        case .contact: return "vcf"
+        case .calendar, .calendarText: return "ics"
+        case .vcalendar: return "vcs"
+        case .text: return "txt"
+        default: return ""
+        }
+    }
+
+    private func mimeType(for type: SharedMediaType) -> String? {
+        switch type {
+        case .contact: return "text/vcard"
+        case .calendar, .calendarText: return "text/calendar"
+        case .vcalendar: return "text/x-vcalendar"
+        case .pdf: return "application/pdf"
+        default: return nil
+        }
     }
 
     private func writeTempFile(_ image: UIImage, to dstURL: URL) -> Bool {
@@ -387,6 +459,19 @@ open class RSIShareViewController: UIViewController, RSIComposeViewDelegate {
         } catch (let error){
             print("Cannot write to temp file: \(error)");
             return false;
+        }
+    }
+
+    private func writeTempFileData(_ data: Data, to dstURL: URL) -> Bool {
+        do {
+            if FileManager.default.fileExists(atPath: dstURL.path) {
+                try FileManager.default.removeItem(at: dstURL)
+            }
+            try data.write(to: dstURL)
+            return true
+        } catch (let error) {
+            print("Cannot write to temp file: \(error)")
+            return false
         }
     }
     
