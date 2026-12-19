@@ -205,7 +205,13 @@ class ReceiveSharingIntentPlugin : FlutterPlugin, ActivityAware, MethodCallHandl
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         this.binding = binding
         binding.addOnNewIntentListener(this)
-        handleIntent(binding.activity.intent, true)
+        val intent = binding.activity.intent
+        // When the app is reopened from Recents, Android relaunches the activity
+        // with the intent that originally started the task. That is an old share
+        // which was already delivered, so don't report it again as initial media.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            handleIntent(intent, true)
+        }
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
